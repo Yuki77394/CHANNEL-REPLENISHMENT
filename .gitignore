@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Environment / secrets - NEVER commit credentials
+.env
+*.session
+*.session-journal
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Build artifacts
+build/
+dist/

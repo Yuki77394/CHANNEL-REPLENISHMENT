@@ -1,0 +1,63 @@
+{
+  "name": "SWAGGY Replace Bot",
+  "description": "Multi-user Telegram channel post replacement bot: individual account login (Telethon), bulk OLD/NEW pairs for links, usernames and text, entity-safe in-place editing, encrypted MongoDB session storage.",
+  "keywords": ["telegram", "bot", "telethon", "aiogram", "mongodb", "replace"],
+  "website": "",
+  "repository": "",
+  "logo": "",
+  "success_url": "/",
+  "env": {
+    "BOT_TOKEN": {
+      "description": "Bot token from @BotFather",
+      "required": true
+    },
+    "API_ID": {
+      "description": "api_id from https://my.telegram.org (API development tools)",
+      "required": true
+    },
+    "API_HASH": {
+      "description": "api_hash from https://my.telegram.org (API development tools)",
+      "required": true
+    },
+    "MONGO_URI": {
+      "description": "MongoDB Atlas connection string (mongodb+srv://...)",
+      "required": true
+    },
+    "SESSION_ENCRYPTION_KEY": {
+      "description": "Fernet key or strong passphrase used to encrypt Telethon sessions at rest",
+      "required": true
+    },
+    "OWNER_ID": {
+      "description": "Telegram numeric user id of the bot owner (enables the owner-only /stats command); leave empty to disable",
+      "required": false
+    },
+    "LOGGER_ID": {
+      "description": "Telegram chat id of the logger group that receives activity logs (startup, login/logout, tasks, protection skips, errors); leave empty to disable",
+      "required": false
+    },
+    "POLL_UPDATES": {
+      "description": "Do not set manually: the web Procfile process sets POLL_UPDATES=0 so only the worker dyno ever polls Telegram updates",
+      "required": false
+    },
+    "PROTECT_CUSTOM_EMOJI": {
+      "description": "Premium emoji protection: skip replacement matches that overlap Telegram Premium custom emojis (default ON; set 0/false to disable)",
+      "required": false
+    }
+  },
+  "formation": {
+    "worker": {
+      "quantity": 1,
+      "size": "eco"
+    },
+    "web": {
+      "quantity": 0,
+      "size": "eco"
+    }
+  },
+  "stack": "heroku-24",
+  "buildpacks": [
+    {
+      "url": "heroku/python"
+    }
+  ]
+}
