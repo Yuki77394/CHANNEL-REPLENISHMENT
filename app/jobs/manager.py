@@ -80,6 +80,10 @@ class JobManager:
         self._cancel_events: Dict[str, asyncio.Event] = {}
         self._matched: Dict[str, List[int]] = {}
         self._semaphore = asyncio.Semaphore(max(1, config.GLOBAL_JOB_LIMIT))
+        # Once shutdown has begun, no new jobs may be scheduled: a task
+        # created after the event loop is tearing down would leak and could
+        # never be awaited. Checked in start_scan_job / start_replace_job.
+        self._shutting_down = False
 
     # ------------------------------------------------------------------
     # helpers
@@ -195,6 +199,8 @@ class JobManager:
         channel_title: str,
         pairs: List[Pair],
     ) -> str:
+        if self._shutting_down:
+            raise ActiveJobError()
         await self._precheck(user_id)
         payload = [pair.to_dict() for pair in pairs]
         initial_text = ui.scanning_status(f"{channel_id}", 0, 0, 0)
@@ -221,6 +227,8 @@ class JobManager:
         return job_id
 
     async def start_replace_job(self, user_id: int, job_id: str) -> None:
+        if self._shutting_down:
+            raise ActiveJobError()
         job = await self._repos.get_job(job_id)
         if job is None or job.get("user_id") != user_id:
             raise JobDataLostError()
@@ -783,14 +791,29 @@ class JobManager:
     # ------------------------------------------------------------------
 
     async def shutdown(self) -> None:
-        """Graceful shutdown: stop tasks; DB records are marked on next boot."""
-        for task in list(self._tasks.values()):
+        """Graceful, idempotent shutdown: stop tasks; DB records are marked
+        on next boot.
+
+        Sets the shutdown flag FIRST so no new job can be scheduled while
+        existing tasks are being cancelled. Each task's exception is
+        retrieved so asyncio never warns about an unretrieved task
+        exception. Calling shutdown() twice is safe: the second call finds
+        an empty task map and returns immediately.
+        """
+        self._shutting_down = True
+        tasks = list(self._tasks.values())
+        for task in tasks:
             task.cancel()
-        for task in list(self._tasks.values()):
+        for task in tasks:
             try:
                 await asyncio.wait_for(task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-                pass
+                # Retrieve the exception so asyncio does not log an
+                # "unretrieved task exception" warning during teardown.
+                try:
+                    task.exception()
+                except (asyncio.CancelledError, asyncio.InvalidStateError):
+                    pass
         self._tasks.clear()
         self._cancel_events.clear()
         logger.info("Job manager shut down.")

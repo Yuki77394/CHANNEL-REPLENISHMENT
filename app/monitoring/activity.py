@@ -267,7 +267,15 @@ class ActivityLogger:
             return False
 
     async def close(self, timeout: float = FLUSH_TIMEOUT_SECONDS) -> None:
-        """Flush remaining events, then stop the background worker."""
+        """Flush remaining events, then stop the background worker.
+
+        Idempotent: ``_closed`` is set first so a second call (and any event
+        queued concurrently) becomes a safe no-op. The flush deadline covers
+        at least one send timeout so a healthy-but-slow final send (e.g.
+        the "bot stopping" event) can complete instead of being cancelled.
+        """
+        if self._closed:
+            return
         self._closed = True
         if not self.enabled:
             return

@@ -87,8 +87,22 @@ class Database:
         await self.history.create_index([("user_id", 1), ("completed_at", -1)])
 
     async def close(self) -> None:
-        if self._client is not None:
+        """Idempotent graceful close of the motor client.
+
+        ``close()`` is non-async in motor (it just signals the background
+        thread pool to stop), so we call it defensively and always clear the
+        references afterwards. A second call is a safe no-op. We never
+        delete stored user session documents here: those live in the
+        ``telegram_sessions`` collection and survive the dyno restart; only
+        the in-memory client handle is released.
+        """
+        if self._client is None:
+            return
+        try:
             self._client.close()
+        except Exception:  # pragma: no cover - defensive
+            pass
+        finally:
             self._client = None
             self._db = None
             logger.info("MongoDB connection closed.")

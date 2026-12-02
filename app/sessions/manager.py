@@ -51,6 +51,15 @@ class SessionManager:
         self._clients: Dict[int, TelegramClient] = {}
         self._login_clients: Dict[int, TelegramClient] = {}
         self._locks: Dict[int, asyncio.Lock] = {}
+        # Fire-and-forget disconnects spawned by _trim_clients / finish_login
+        # / _purge_session. We track them so shutdown_all() can AWAIT them
+        # instead of leaving "Task was destroyed but it is pending" warnings
+        # and potential unclosed connectors behind on Heroku shutdown.
+        self._pending_disconnects: set = set()
+        # Once shutdown has begun, no new clients may be created: the event
+        # loop is tearing down and a new TelegramClient would leak an
+        # aiohttp connector that nobody will ever close.
+        self._shutting_down = False
 
     # ------------------------------------------------------------------
     # client plumbing
@@ -82,13 +91,26 @@ class SessionManager:
 
     def _trim_clients(self) -> None:
         """Disconnect the least recently inserted clients beyond the cap."""
+        if self._shutting_down:
+            return
         overflow = len(self._clients) - self._config.MAX_CONNECTED_CLIENTS
         for _ in range(max(0, overflow)):
             oldest_user_id = next(iter(self._clients), None)
             if oldest_user_id is None:
                 break
             client = self._clients.pop(oldest_user_id)
-            asyncio.ensure_future(self._safe_disconnect(client))
+            self._spawn_disconnect(client)
+
+    def _spawn_disconnect(self, client: Optional[TelegramClient]) -> None:
+        """Schedule a disconnect we do not need to wait for inline, but DO
+        need to settle before shutdown completes. Tracked in
+        _pending_disconnects so shutdown_all() can await them and so a
+        done callback clears the reference (no leak)."""
+        if client is None:
+            return
+        task = asyncio.ensure_future(self._safe_disconnect(client))
+        self._pending_disconnects.add(task)
+        task.add_done_callback(self._pending_disconnects.discard)
 
     @staticmethod
     async def _safe_disconnect(client: Optional[TelegramClient]) -> None:
@@ -126,6 +148,10 @@ class SessionManager:
         a clear message and never falls back to another user's client.
         """
         async with self._lock(user_id):
+            if self._shutting_down:
+                # Shutdown is in progress: never create a fresh client now,
+                # it would leak an aiohttp connector nobody can close.
+                raise SessionInvalidError("shutting down")
             client = self._clients.get(user_id)
             if client is not None and client.is_connected():
                 return client
@@ -181,6 +207,8 @@ class SessionManager:
         Prevents duplicate simultaneous login attempts for the same user.
         """
         async with self._lock(user_id):
+            if self._shutting_down:
+                raise DuplicateLoginError()
             if user_id in self._login_clients:
                 raise DuplicateLoginError()
             if await self.is_connected(user_id):
@@ -210,7 +238,7 @@ class SessionManager:
         self._login_clients.pop(user_id, None)
         old = self._clients.get(user_id)
         if old is not None:
-            asyncio.ensure_future(self._safe_disconnect(old))
+            self._spawn_disconnect(old)
         self._clients[user_id] = client
         self._trim_clients()
         await self._repos.delete_pending_login(user_id)
@@ -259,10 +287,35 @@ class SessionManager:
     # ------------------------------------------------------------------
 
     async def shutdown_all(self) -> None:
-        for client in list(self._clients.values()) + list(self._login_clients.values()):
-            await self._safe_disconnect(client)
+        """Idempotent, exception-isolated teardown of every Telethon client.
+
+        Guarantees:
+        - Calling it twice is safe (the _shutting_down flag + cleared dicts
+          make the second call a cheap no-op).
+        - A disconnect failure for ONE client never prevents the others
+          from disconnecting (each is awaited in its own try/except).
+        - Fire-and-forget disconnects spawned earlier by _trim_clients /
+          finish_login / _purge_session are awaited here too, so no
+          "Task was destroyed but it is pending" or unclosed-connector
+          warnings survive into Heroku shutdown.
+        - Encrypted session STRINGS in MongoDB are never touched: we only
+          disconnect the live network clients. The next boot reconnects
+          from the persisted, still-encrypted records.
+        """
+        self._shutting_down = True
+        all_clients = list(self._clients.values()) + list(self._login_clients.values())
+        for client in all_clients:
+            try:
+                await self._safe_disconnect(client)
+            except Exception:  # pragma: no cover - defensive, _safe_disconnect already guards
+                pass
         self._clients.clear()
         self._login_clients.clear()
+        # Settle any background disconnects we spawned earlier.
+        pending = list(self._pending_disconnects)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._pending_disconnects.clear()
         logger.info("All Telethon clients disconnected.")
 
 
