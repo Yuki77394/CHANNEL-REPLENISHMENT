@@ -56,7 +56,11 @@ def test_login_click_resumes_otp_after_restart():
     assert deps.sessions.started_logins == 1  # fresh unauthenticated client
     assert deps.sessions.get_login_client(111) is not None
     assert deps.repos.pending_logins          # pending kept for sign_in
-    assert callback.message.edits[-1]["text"] == ui.login_otp_prompt(mask_phone(PHONE))
+    # Resume uses the delivery-aware prompt; the seeded pending record has
+    # no delivery field, so it defaults to "app" (chat 777000).
+    assert callback.message.edits[-1]["text"] == ui.login_otp_prompt_with_delivery(
+        mask_phone(PHONE), "app", None
+    )
 
 
 def test_login_click_resumes_otp_screen_text():
@@ -68,7 +72,9 @@ def test_login_click_resumes_otp_screen_text():
     run(login_flow.cb_login_start(callback, deps, wf))
 
     assert callback.message.edits, "OTP prompt must be rendered"
-    assert callback.message.edits[-1]["text"] == ui.login_otp_prompt(mask_phone(PHONE))
+    assert callback.message.edits[-1]["text"] == ui.login_otp_prompt_with_delivery(
+        mask_phone(PHONE), "app", None
+    )
 
 
 def test_login_click_resumes_otp_with_live_client_without_new_client():

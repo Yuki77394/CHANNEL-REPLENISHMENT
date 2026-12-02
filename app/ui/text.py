@@ -87,6 +87,7 @@ BTN_CONFIRM_DELETE = "✓ " + small_caps("CONFIRM DELETE")
 BTN_CANCEL_LOGIN = "× " + small_caps("CANCEL LOGIN")
 BTN_STOP_ACTIVE_JOB = "× " + small_caps("STOP ACTIVE JOB")
 BTN_CONTINUE = "‹ " + small_caps("CONTINUE")
+BTN_RESEND_OTP = "↻ " + small_caps("RESEND")
 
 # --------------------------------------------------------------------------
 # Mode labels
@@ -235,6 +236,117 @@ def login_otp_prompt(masked_phone: str) -> str:
         f"{small_caps('Account')}: {masked_phone or '-'}",
         "",
         small_caps("The code is never stored or logged."),
+    )
+
+
+# Delivery-method-aware Step 2 text. Telegram decides WHERE the login code
+# is delivered (app chat 777000, SMS, phone call, Fragment, email...); the
+# old prompt always said "received from Telegram" which led users to wait
+# in the 777000 service chat even when Telegram had routed the code to SMS
+# or a call. These variants tell the user exactly where to look, based on
+# the SentCode.type returned by Telegram's API.
+_DELIVERY_HINTS = {
+    "app": "Open the Telegram app. The code is in the chat with the official "
+           "Telegram service account (chat 777000).",
+    "sms": "Telegram is sending the code as an SMS text message to this phone "
+           "number. Check your SMS inbox.",
+    "call": "Telegram will call this phone number and read the code aloud. "
+            "Answer the call.",
+    "flash_call": "Telegram will place a missed call to this phone number. "
+                  "The last digits of the calling number are the code.",
+    "missed_call": "Telegram will place a missed call; the code is derived "
+                  "from the calling number prefix. Check your missed calls.",
+    "fragment": "Telegram routed the code to Fragment. Open the URL Telegram "
+                "provided to view it.",
+    "email": "Telegram sent the code to your recovery email. Check that "
+             "inbox (the masked pattern shown by Telegram indicates which).",
+    "email_setup": "Telegram requires you to set up a recovery email before "
+                   "this login can continue. Do that in the Telegram app first.",
+    "firebase_sms": "Telegram is sending the code by SMS verified through "
+                    "Firebase. Check your SMS inbox.",
+    "sms_phrase": "Telegram is sending an SMS containing a phrase. Enter the "
+                  "code shown in the SMS.",
+    "sms_word": "Telegram is sending an SMS containing a word. Enter the code "
+                "shown in the SMS.",
+}
+
+
+def login_otp_prompt_with_delivery(masked_phone: str, delivery: str,
+                                   code_length: int | None = None) -> str:
+    """Step 2 prompt that reflects the ACTUAL delivery method Telegram chose.
+
+    ``delivery`` is the lowercase token from login_diag.classify_delivery
+    (app/sms/call/flash_call/missed_call/fragment/email/...). When the token
+    is unknown we fall back to a neutral, honest message instead of claiming
+    the code is in the app chat. ``code_length`` (optional) is shown so the
+    user knows how many digits to expect.
+    """
+    hint = _DELIVERY_HINTS.get(delivery)
+    if hint is None:
+        hint = ("Telegram accepted the code request. Check the Telegram app, "
+                "your SMS inbox and missed calls for the login code.")
+    length_line = ""
+    if code_length is not None and code_length:
+        length_line = f"{small_caps('Code length')}: {code_length}"
+    parts = [
+        f"{small_caps('LOGIN ACCOUNT')} — {small_caps('step 2/3')}",
+        SEP,
+        small_caps("Telegram accepted the login code request."),
+        f"{small_caps('Account')}: {masked_phone or '-'}",
+        small_caps(hint),
+    ]
+    if length_line:
+        parts.append(length_line)
+    parts += [
+        "",
+        small_caps("The code is never stored or logged."),
+        small_caps("If no code arrives, use RESEND to request it again."),
+    ]
+    return _line(*parts)
+
+
+def login_delivery_unknown(masked_phone: str) -> str:
+    """Shown when Telegram returned a SentCode but with an unrecognized
+    delivery type: be honest that we cannot promise where it landed."""
+    return _line(
+        f"{small_caps('LOGIN ACCOUNT')} — {small_caps('step 2/3')}",
+        SEP,
+        small_caps("Telegram accepted the login code request."),
+        f"{small_caps('Account')}: {masked_phone or '-'}",
+        "",
+        small_caps("The exact delivery method was not recognized."),
+        small_caps("Check the Telegram app, your SMS inbox and missed calls."),
+        "",
+        small_caps("The code is never stored or logged."),
+    )
+
+
+def login_otp_request_failed(stage_label: str) -> str:
+    """Shown when send_code_request itself failed: the user is NOT moved to
+    Step 2 (no fake 'code sent' success)."""
+    return _line(
+        f"{small_caps('LOGIN ACCOUNT')} — {small_caps('step 1/3')}",
+        SEP,
+        small_caps("Telegram did not accept the login code request."),
+        small_caps(stage_label),
+        "",
+        small_caps("No code was sent. Please try again."),
+        small_caps("If it repeats, check the phone number and try later."),
+    )
+
+
+def login_credentials_invalid() -> str:
+    """Shown when API_ID/API_HASH are rejected by Telegram (AuthKey errors
+    / invalid app). Distinct from a normal failure so the operator can tell
+    the credentials are the problem, not the user's account."""
+    return _line(
+        f"{small_caps('LOGIN ACCOUNT')} — {small_caps('step 1/3')}",
+        SEP,
+        small_caps("Telegram rejected the application credentials."),
+        "",
+        small_caps("The API_ID / API_HASH configured for this bot are not "
+                   "valid for this account."),
+        small_caps("Contact the bot operator; this cannot be fixed from chat."),
     )
 
 

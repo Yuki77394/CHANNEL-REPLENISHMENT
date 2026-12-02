@@ -90,13 +90,15 @@ class FakeRepos:
         self.sessions.pop(user_id, None)
 
     async def save_pending_login(self, user_id: int, phone: str,
-                                 phone_code_hash: str, step: str, ttl_seconds: int) -> None:
+                                 phone_code_hash: str, step: str, ttl_seconds: int,
+                                 delivery: str = "app") -> None:
         now = utcnow()
         doc = {
             "user_id": user_id,
             "phone": phone,
             "phone_code_hash": phone_code_hash,
             "step": step,
+            "delivery": delivery,
             "created_at": now,
             "expires_at": now + timedelta(seconds=ttl_seconds),
         }
@@ -138,18 +140,71 @@ class FakeLoginClient:
     """Telethon-like login client with scripted sign_in outcomes."""
 
     def __init__(self, sign_in_script: Optional[List[str]] = None,
-                 send_code_behavior: str = "ok") -> None:
+                 send_code_behavior: str = "ok",
+                 delivery: str = "app",
+                 code_length: Optional[int] = 5) -> None:
         self.code_requests: List[str] = []
         self.sign_in_calls: List[Dict[str, Any]] = []
         self.sign_in_script = list(sign_in_script or [])
         self.send_code_behavior = send_code_behavior
+        # The delivery method the fake Telegram "chose"; mirrored on the
+        # returned SentCode so login_diag.classify_delivery can read it.
+        self.delivery = delivery
+        self.code_length = code_length
+        self.resend_calls: List[str] = []
+        self.resend_behavior: str = "ok"
         self.disconnected = False
+
+    def _sent_code(self):
+        # Build a SentCode-like object whose .type is an instance of a class
+        # with a recognizable __name__ so login_diag.classify_delivery maps it
+        # via type(code_type).__name__.
+        type_name = {
+            "app": "SentCodeTypeApp",
+            "sms": "SentCodeTypeSms",
+            "call": "SentCodeTypeCall",
+            "flash_call": "SentCodeTypeFlashCall",
+            "missed_call": "SentCodeTypeMissedCall",
+            "fragment": "SentCodeTypeFragmentSms",
+            "email": "SentCodeTypeEmailCode",
+            "email_setup": "SentCodeTypeSetUpEmailRequired",
+        }.get(self.delivery, "SentCodeTypeApp")
+        code_type_cls = type(type_name, (), {"length": self.code_length})
+        code_type = code_type_cls()
+        return SimpleNamespace(
+            phone_code_hash=f"HASH-{self.code_requests[-1] if self.code_requests else 'X'}",
+            type=code_type,
+            next_type=None,
+            timeout=None,
+        )
 
     async def send_code_request(self, phone: str):
         self.code_requests.append(phone)
         if self.send_code_behavior == "flood":
             raise te_errors.FloodWaitError(request=None, capture=7)
-        return SimpleNamespace(phone_code_hash=f"HASH-{phone}")
+        if self.send_code_behavior == "authkey":
+            raise te_errors.AuthKeyUnregisteredError(request=None)
+        if self.send_code_behavior == "apiid":
+            raise te_errors.ApiIdInvalidError(request=None)
+        if self.send_code_behavior == "conn":
+            raise ConnectionError("network down")
+        if self.send_code_behavior == "phone_invalid":
+            raise te_errors.PhoneNumberInvalidError(request=None)
+        if self.send_code_behavior == "no_hash":
+            return SimpleNamespace(phone_code_hash="", type=None, next_type=None, timeout=None)
+        return self._sent_code()
+
+    async def __call__(self, request):
+        # Telethon client is callable: client(request) runs the TL function.
+        # We only model auth.ResendCodeRequest here.
+        self.resend_calls.append(type(request).__name__)
+        if self.resend_behavior == "flood":
+            raise te_errors.FloodWaitError(request=None, capture=7)
+        if self.resend_behavior == "expired":
+            raise te_errors.PhoneCodeExpiredError(request=None)
+        if self.resend_behavior == "authkey":
+            raise te_errors.AuthKeyUnregisteredError(request=None)
+        return self._sent_code()
 
     async def sign_in(self, phone: str = None, code: str = None,
                       phone_code_hash: str = None, password: str = None):

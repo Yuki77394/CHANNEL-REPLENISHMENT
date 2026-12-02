@@ -18,6 +18,7 @@ from app.ui import text as ui
 CB_MENU = "menu"
 CB_LOGIN_START = "login:start"
 CB_LOGIN_CANCEL = "login:cancel"
+CB_LOGIN_RESEND = "login:resend"   # request the OTP again (force SMS)
 CB_LOGOUT_START = "logout:start"
 CB_LOGOUT_CONFIRM = "logout:yes"
 CB_REPL_START = "repl:start"
@@ -81,6 +82,17 @@ def main_menu(*, connected: bool, active_job: bool = False) -> InlineKeyboardMar
 
 def cancel_login_kb() -> InlineKeyboardMarkup:
     return _kb([[_btn(ui.BTN_CANCEL_LOGIN, CB_LOGIN_CANCEL)]])
+
+
+def otp_login_kb(*, allow_resend: bool = True) -> InlineKeyboardMarkup:
+    """Step 2 keyboard: Cancel always; Resend when Telegram indicated an
+    alternative delivery is available (SentCode.next_type is present) or
+    when the user simply did not receive the first code."""
+    rows: List[List[InlineKeyboardButton]] = []
+    if allow_resend:
+        rows.append([_btn(ui.BTN_RESEND_OTP, CB_LOGIN_RESEND)])
+    rows.append([_btn(ui.BTN_CANCEL_LOGIN, CB_LOGIN_CANCEL)])
+    return _kb(rows)
 
 
 def cancel_only_kb() -> InlineKeyboardMarkup:

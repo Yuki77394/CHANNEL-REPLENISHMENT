@@ -109,7 +109,13 @@ class Repositories:
     # ------------------------------------------------------------------
 
     async def save_pending_login(
-        self, user_id: int, phone: str, phone_code_hash: str, step: str, ttl_seconds: int
+        self,
+        user_id: int,
+        phone: str,
+        phone_code_hash: str,
+        step: str,
+        ttl_seconds: int,
+        delivery: str = "app",
     ) -> None:
         now = utcnow()
         await self._db.pending_logins.update_one(
@@ -120,6 +126,10 @@ class Repositories:
                     "phone": phone,
                     "phone_code_hash": phone_code_hash,
                     "step": step,
+                    # Additive field: records the Telegram-chosen delivery
+                    # method so the OTP prompt stays honest after a restart.
+                    # Old documents without it simply default to "app".
+                    "delivery": delivery,
                     "created_at": now,
                     "expires_at": now + timedelta(seconds=ttl_seconds),
                 }
