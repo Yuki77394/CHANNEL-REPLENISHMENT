@@ -17,7 +17,7 @@ from app.config import Config
 from app.handlers.common import Deps
 from app.monitoring.activity import ActivityLogger
 from app.sessions.manager import LoginRequiredError
-from app.utils.helpers import utcnow
+from app.utils.helpers import to_utc_aware, utcnow
 from app.workflow.states import WorkflowManager
 
 
@@ -110,7 +110,10 @@ class FakeRepos:
         if doc is None:
             return None
         expires_at = doc.get("expires_at")
-        if expires_at is not None and expires_at < utcnow():
+        # Mirror the real repositories.get_pending_login: coerce legacy naive
+        # timestamps to UTC-aware before comparing against the aware utcnow()
+        # so mixed naive/aware datetimes never raise TypeError.
+        if expires_at is not None and to_utc_aware(expires_at) < utcnow():
             await self.delete_pending_login(user_id)
             return None
         return doc

@@ -491,6 +491,7 @@ async def replace_posts(
     max_consecutive_floods: int = 12,
     on_flood_wait: Optional[Callable[[int], Awaitable[None]]] = None,
     protect_custom_emoji: bool = True,
+    on_progress: Optional[Callable[[ReplaceCounters], Awaitable[None]]] = None,
 ) -> ReplaceCounters:
     """Edit every matching post in place, applying all pairs in one pass.
 
@@ -504,10 +505,17 @@ async def replace_posts(
     emoji are skipped individually, and every edited post that carried
     custom emojis is read back from Telegram to confirm the emojis survived
     with their original document_ids and text.
+
+    on_progress: optional callback invoked AFTER every post is processed,
+    receiving the live internal counters (so the caller can render a
+    continuously-updating progress message without waiting for the final
+    return). It is called on the same event loop as on_result, after the
+    counters are incremented, so the numbers always reflect confirmed work.
     """
     counters = ReplaceCounters()
     olds = [pair.old for pair in pairs]
     async_flood_notify = on_flood_wait or (lambda _s: asyncio.sleep(0))
+    async_progress = on_progress or (lambda _c: asyncio.sleep(0))
     tracker = FloodWaitTracker(max_consecutive_floods, async_flood_notify)
 
     for batch in chunks(list(matched_ids), edit_batch_size):
@@ -526,6 +534,9 @@ async def replace_posts(
                 code, detail = _classify_error(exc)
                 counters.failed += 1
                 await on_result(EditOutcome("failed", code, detail), message_id)
+            # Live progress: report the failed batch immediately so the
+            # message does not look frozen during a long fetch failure.
+            await async_progress(counters)
             continue
 
         for message_id, message in zip(batch, messages):
@@ -552,6 +563,11 @@ async def replace_posts(
                 counters.failed += 1
             _accumulate_protection_counters(counters, outcome)
             await on_result(outcome, message_id)
+            # Live progress after every confirmed post: the caller throttles
+            # the actual message edit (ProgressReporter.min_interval), so
+            # invoking on_progress per post is cheap and keeps the counters
+            # live even when the edit is skipped by the throttle.
+            await async_progress(counters)
             await asyncio.sleep(max(0.0, edit_delay))
 
     return counters

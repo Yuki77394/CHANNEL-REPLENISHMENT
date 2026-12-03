@@ -111,14 +111,18 @@ class JobManager:
         return text, kb.running_kb()
 
     def _replace_render(self, job: Dict[str, Any], counters: engine.ReplaceCounters, reporter: ProgressReporter):
+        total = max(0, int(job.get("counters", {}).get("matched", 0)) or 0)
+        status = reporter.status or "Processing posts..."
         text = ui.replacement_progress(
             self._channel_label(job),
-            job.get("counters", {}).get("matched", 0),
+            total,
             counters.processed,
             counters.updated,
             counters.skipped,
             counters.failed,
             note=reporter.note or "",
+            matched=total,
+            status=status,
         )
         return text, kb.running_kb()
 
@@ -181,8 +185,16 @@ class JobManager:
         if latest is not None:
             started = latest.get("created_at")
             if started is not None:
-                from app.utils.helpers import utcnow
+                from app.utils.helpers import utcnow, to_utc_aware
 
+                # ``started`` comes from MongoDB. The motor client is configured
+                # ``tz_aware=True`` so it is aware, but legacy documents written
+                # before that change (or by external tools) come back naive and
+                # would crash on subtraction against the aware ``utcnow()`` with
+                # "can't subtract offset-naive and offset-aware datetimes".
+                # ``to_utc_aware`` stamps naive UTC timestamps with tzinfo without
+                # shifting the wall-clock value, so the cooldown math stays exact.
+                started = to_utc_aware(started)
                 elapsed = (utcnow() - started).total_seconds()
                 if elapsed < self._config.JOB_START_COOLDOWN_SECONDS:
                     raise JobCooldownError(
@@ -477,6 +489,11 @@ class JobManager:
                     min_interval=self._config.PROGRESS_MIN_INTERVAL,
                 )
                 reporter.render = lambda: self._replace_render(job, replace_counters, reporter)
+                reporter.set_status("Processing posts...")
+                # Send an immediate first update so the user sees the live
+                # progress message the instant the job starts, before the
+                # first edit completes (the engine throttles later edits).
+                await reporter.update(force=True)
 
                 last_persist = 0.0
                 failed_logged = 0
@@ -507,11 +524,35 @@ class JobManager:
                             "emoji_verify_unverified": replace_counters.emoji_verify_unverified,
                             "formatting_unsafe_messages": replace_counters.formatting_unsafe_messages,
                         })
+
+                async def on_progress(live: engine.ReplaceCounters) -> None:
+                    # The engine maintains its own internal counters; mirror
+                    # them into the manager's replace_counters so the render
+                    # closure (bound to replace_counters) shows LIVE numbers.
+                    # Without this, the progress message rendered zeros until
+                    # the engine returned final_counters at the end - the
+                    # reported "progress never updates, only final results"
+                    # bug. We copy field-by-field (no rebinding) so the render
+                    # closure and the persist closure keep the same object.
+                    replace_counters.processed = live.processed
+                    replace_counters.updated = live.updated
+                    replace_counters.skipped = live.skipped
+                    replace_counters.failed = live.failed
+                    replace_counters.emoji_messages = live.emoji_messages
+                    replace_counters.emoji_preserved_messages = live.emoji_preserved_messages
+                    replace_counters.emoji_entities_preserved = live.emoji_entities_preserved
+                    replace_counters.emoji_protection_skips = live.emoji_protection_skips
+                    replace_counters.emoji_verify_failures = live.emoji_verify_failures
+                    replace_counters.emoji_verify_unverified = live.emoji_verify_unverified
+                    replace_counters.formatting_unsafe_messages = live.formatting_unsafe_messages
+                    if reporter.status is None:
+                        reporter.set_status("Processing posts...")
                     await reporter.update()
 
                 async def on_flood(seconds: int) -> None:
                     await reporter.flood_wait(seconds, ui.floodwait_note(seconds))
                     reporter.clear_note()
+                    reporter.set_status("Processing posts...")
 
                 final_counters = await engine.replace_posts(
                     client,
@@ -519,6 +560,7 @@ class JobManager:
                     self._pairs(job),
                     matched,
                     on_result=on_result,
+                    on_progress=on_progress,
                     cancel_event=cancel_event,
                     edit_batch_size=self._config.EDIT_BATCH_SIZE,
                     edit_delay=self._config.EDIT_DELAY_SECONDS,
@@ -528,8 +570,28 @@ class JobManager:
                     on_flood_wait=on_flood,
                     protect_custom_emoji=self._config.PROTECT_CUSTOM_EMOJI,
                 )
-                replace_counters = final_counters
+                # The last on_progress already mirrored the final numbers into
+                # the closure's replace_counters, but copy once more so the
+                # render closure and _finish_* always see the authoritative
+                # final values even if the engine returned a fresh object.
+                replace_counters.processed = final_counters.processed
+                replace_counters.updated = final_counters.updated
+                replace_counters.skipped = final_counters.skipped
+                replace_counters.failed = final_counters.failed
+                replace_counters.emoji_messages = final_counters.emoji_messages
+                replace_counters.emoji_preserved_messages = final_counters.emoji_preserved_messages
+                replace_counters.emoji_entities_preserved = final_counters.emoji_entities_preserved
+                replace_counters.emoji_protection_skips = final_counters.emoji_protection_skips
+                replace_counters.emoji_verify_failures = final_counters.emoji_verify_failures
+                replace_counters.emoji_verify_unverified = final_counters.emoji_verify_unverified
+                replace_counters.formatting_unsafe_messages = final_counters.formatting_unsafe_messages
 
+                # Final live update (force=True) so the last counters are shown
+                # BEFORE the completion summary replaces the message. If this
+                # edit fails, _finish_completed still sends the final report
+                # below, so the results are never lost.
+                reporter.set_status(None)
+                await reporter.update(force=True)
                 await self._persist_counters(job_id, job, {}, {
                     "processed": final_counters.processed,
                     "updated": final_counters.updated,

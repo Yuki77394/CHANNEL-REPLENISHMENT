@@ -11,7 +11,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
-from app.utils.helpers import utcnow
+from app.utils.helpers import to_utc_aware, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ class Repositories:
         if doc is None:
             return None
         expires_at = doc.get("expires_at")
-        if expires_at is not None and expires_at < utcnow():
+        if expires_at is not None and to_utc_aware(expires_at) < utcnow():
             # Application-level expiry check (Mongo TTL runs on a timer).
             await self.delete_pending_login(user_id)
             return None

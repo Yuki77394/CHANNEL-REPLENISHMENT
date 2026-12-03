@@ -670,21 +670,63 @@ def replacement_progress(
     skipped: int,
     failed: int,
     note: str = "",
+    *,
+    matched: int = 0,
+    status: str = "",
 ) -> str:
-    body = _line(
+    """Live replacement progress message.
+
+    Renders on the SAME Telegram message throughout the job (the
+    ProgressReporter edits it in place). Numbers are the real runtime
+    counters from the engine, never hardcoded:
+    - Total Posts:   number of matched posts to process (matched from scan)
+    - Processed:     posts handled so far (updated + skipped + failed)
+    - Matched:       posts that matched during the scan (= Total Posts)
+    - Successfully Updated: edits Telegram confirmed
+    - Skipped / Failed: intentionally not edited / Telegram refused
+    - Remaining:     total - processed
+    - Progress:      integer percent of completed work (processed / total)
+
+    The bar and the percentage are computed from processed / total so a
+    post only advances the bar AFTER it is confirmed (updated/skipped/failed),
+    never when the edit is merely started. The optional status line ("Processing
+    posts...", "Waiting for rate limit...", etc.) keeps the user informed
+    without implying completion.
+    """
+    total = max(0, int(total_posts))
+    proc = max(0, int(processed))
+    remaining = max(0, total - proc) if total else 0
+    pct = _progress_percent(proc, total)
+    lines: List[str] = [
         small_caps("REPLACEMENT IN PROGRESS"),
         SEP,
         f"{small_caps('Channel')}: {channel_display}",
-        f"{small_caps('Total Posts')}: {total_posts}",
-        f"{small_caps('Processed')}: {processed}",
-        f"{small_caps('Successfully Updated')}: {updated}",
+        f"{small_caps('Total Posts')}: {total}",
+        f"{small_caps('Processed')}: {proc} / {total}",
+        f"{small_caps('Matched')}: {max(0, int(matched))}",
+        f"{small_caps('Successfully Replaced')}: {updated}",
         f"{small_caps('Skipped')}: {skipped}",
         f"{small_caps('Failed')}: {failed}",
-        progress_bar(processed, total_posts),
-    )
+        f"{small_caps('Remaining')}: {remaining}",
+        f"{small_caps('Progress')}: {pct}%",
+        progress_bar(proc, total),
+    ]
+    if status:
+        lines.append(small_caps(status))
     if note:
-        body += "\n" + note
-    return body
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def _progress_percent(done: int, total: int) -> int:
+    """Integer percent 0-100; 0 when total is 0 (avoids div-by-zero and never
+    shows 100% until everything is processed)."""
+    if total <= 0:
+        return 0
+    p = int(round(done * 100 / total))
+    if done and p >= 100 and done < total:
+        return 99  # never claim 100% until truly complete
+    return max(0, min(100, p))
 
 
 def floodwait_note(seconds: int) -> str:

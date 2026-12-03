@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timezone
 from typing import Optional
 
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
@@ -57,6 +58,15 @@ class Database:
                     self._uri,
                     serverSelectionTimeoutMS=timeout_ms,
                     appname="SWAGGYReplaceBot",
+                    # Return all stored datetimes as timezone-aware UTC. Without
+                    # this, motor/pymongo strips tzinfo on read, producing naive
+                    # datetimes that crash on subtraction against our aware
+                    # utcnow() (jobs/manager._precheck: "can't subtract
+                    # offset-naive and offset-aware datetimes"). Legacy naive
+                    # documents written before this flag are additionally coerced
+                    # by app.utils.helpers.to_utc_aware at every consumption site.
+                    tz_aware=True,
+                    tzinfo=timezone.utc,
                 )
                 await self._client.admin.command("ping")
                 self._db = self._client[self._db_name]

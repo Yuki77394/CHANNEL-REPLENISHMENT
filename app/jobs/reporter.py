@@ -90,6 +90,10 @@ class ProgressReporter:
         self._pause_fn = pause_fn
         self.render: Optional[Callable[[], Tuple[str, Any]]] = None
         self.note: Optional[str] = None
+        # A short human status line shown under the live progress bar
+        # ("Processing posts...", "Waiting for rate limit..."). Cleared when
+        # the job moves to its final state. Never implies completion.
+        self.status: Optional[str] = None
 
     async def update(self, *, force: bool = False) -> None:
         """Re-render and edit the progress message (throttled)."""
@@ -109,7 +113,18 @@ class ProgressReporter:
     async def flood_wait(self, seconds: int, note_text: str) -> None:
         """Show a persistent rate-limit note while waiting."""
         self.note = note_text
+        self.status = f"Waiting for rate limit ({seconds}s)..."
         await self.update(force=True)
 
     def clear_note(self) -> None:
         self.note = None
+        self.status = None
+
+    def set_status(self, status: Optional[str]) -> None:
+        """Update the short status line shown under the progress bar.
+
+        Set to None to clear it. The next throttled update() picks it up; no
+        edit is forced here so this never adds an extra message edit on its
+        own.
+        """
+        self.status = status
